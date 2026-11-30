@@ -378,8 +378,46 @@ function fillSecondLayerAcademicExchange(data) {
   setText  ('doi',       data.doi,       true);
 }
 
+// ── 第二層頁面上重新標示第一層欄位 ─────────────────────
+// 換到第二層時頁面重新載入，第一層填入時加的黃／橘色標示會消失。
+// 第二層若仍顯示第一層欄位，這裡只重新上色、不改值（使用者可能已在第一層手動改過）：
+//   ・欄位值與當初填入的相同 → 黃色（程式／AI 填入）
+//   ・論著領域需人工確認 → 橘色虛線
+//   ・當初沒填、且為必填欄位 → 橘色虛線
+//   ・值已被使用者改掉 → 不標示
+function remarkFirstLayer(data) {
+  const fields = [
+    // [欄位名稱, 選擇器前綴, 可留空]
+    ['title1',   '',       false],
+    ['publ_dt',  '',       true ],
+    ['field_cod','select', false],
+    ['publ_tpe', 'select', false],
+    ['publ_txt', '',       true ],
+    ['lang_cod', 'select', true ],
+    ['doi',      '',       true ],
+  ];
+  const norm = (name, v) => {
+    const s = String(v ?? '').trim();
+    return name === 'publ_dt' ? s.replace(/\D/g, '') : s.replace(/\s+/g, ' ');
+  };
+  for (const [name, tag, optional] of fields) {
+    const el = document.querySelector(`${tag}[name="${name}"]`);
+    if (!el || el.type === 'hidden') continue;
+    const filled = data[name];
+    if (filled === undefined || filled === null || filled === '') {
+      if (!optional && !String(el.value || '').trim()) highlightManual(el);
+      continue;
+    }
+    if (norm(name, el.value) !== norm(name, filled)) continue;
+    if (name === 'field_cod' && data._field_confirm) highlightManual(el);
+    else highlight(el);
+  }
+}
+
+
 // ── 第二層欄位（依 publ_tpe 分派）───────────────────────
 function fillSecondLayer(data) {
+  remarkFirstLayer(data);
   const type = data.publ_tpe || '03';
   if      (type === '01') fillSecondLayerBook(data);
   else if (type === '02') fillSecondLayerBookChapter(data);
