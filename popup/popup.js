@@ -2441,6 +2441,7 @@ function formatNatCod(data) {
     'publisher-location':         '出版地',
     'publisher-name':             '⚠ 出版商名稱推導，請確認',
     'korean-script':              '⚠ 韓文名稱推導，請確認',
+    'input-text-explicit':        '⚠ 依輸入文字所寫出版地，請確認',
   }[data._nat_cod_src] || (data._nat_cod_confirm ? '⚠ 請確認' : '');
   return `${data.nat_cod}（${tpe}）${note ? '・' + note : ''}`;
 }

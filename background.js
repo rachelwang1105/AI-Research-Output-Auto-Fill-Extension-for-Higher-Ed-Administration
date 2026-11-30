@@ -90,9 +90,13 @@ const SYSTEM_PROMPT = `你是一個學術論著資料清洗助手，專門處理
 - pp: 起迄頁次。**格式規則：**①有起頁與迄頁 → 用半形連字號連接，如 "61-73"（來源若是 "61–73"、"61—73"、"61 - 73"、"pp. 61-73" 都要正規化成 "61-73"）；②只有單頁 → 只填該數字，如 "61"；③來源只有文章編號／電子編號（如 MDPI 的 page="6173"、PLOS 的 "e0123456"）→ 原樣只填一個值，**絕對不可自行拆成或湊成區間**；④完全沒有頁碼資訊 → 填空字串 ""。禁止自行推算迄頁
 - citelist: 收錄資料庫陣列，從以下選符合的：0=none（未收錄任何資料庫）, a=AHCI, b=SSCI, c=SCIE, d=EI, e=TSSCI, f=MLA, g=CSA, h=LLBA, i=ACM, j=DBLP, k=IEEE, l=CITESEEN, m=SCI, n=THCI, p=CSSCI, q=THCI Core, r=SCOPUS, x=other。**citelist 只能等於輸入中 _known_dbs 的值（原封不動、不可遺漏）；沒有 _known_dbs 時一律填 []。嚴格禁止依自己對期刊的認識加入任何代碼（包括 SCI、SCIE、SSCI、AHCI、SCOPUS、EI、"0"）**——收錄資料庫答錯會影響評鑑，程式查不到的一律由使用者人工勾選。
 - citetpe_rem: 一律填空字串 ""（收錄資料庫的人工確認提示由程式產生）
-- nat_cod: 期刊出版國 ISO 3碼。**只有一條規則：若輸入有 _journal_country 欄位，填入該值；若沒有該欄位，一律填空字串 ""。**
-  **嚴格禁止推測**：不可從 publisher 名稱、publisher-location、期刊名稱、作者機構、作者國籍、語言或任何其他線索推斷出版國。出版國查不到時由使用者在表單上手動選擇，**絕對不可預設為 TWN**（填 TWN 會讓論著被誤判為國內期刊）。程式端已先用「OpenAlex ISSN 登記國 → 期刊主辦學會所在國 → 台灣期刊 ISSN 清單 → CrossRef publisher-location → 出版商對照表」多層確定性判斷，判得出來才會給 _journal_country。
+- nat_cod: 期刊出版國 ISO 3碼。依序只有三種情況：
+  ①輸入有 _journal_country 欄位 → 填入該值（程式已確定性判斷，以此為準）。
+  ②沒有 _journal_country，但輸入文字**明確寫出**出版地或出版國（例如引用格式中的「Taipei: 政大出版社」、RIS 的 CY 欄位、BibTeX 的 address、「出版地：臺北」）→ 依原文填 ISO 3碼，並**必須**另外輸出 "_nat_evidence"：從輸入中**逐字複製**寫明出版地的那一小段文字（不可改寫、不可翻譯）。
+  ③兩者都沒有 → nat_cod 與 _nat_evidence 都填空字串 ""。
+  **嚴格禁止推測**：不可從 publisher 名稱（如 Elsevier、Springer）、期刊名稱、作者機構、作者國籍、語言或任何其他線索推斷出版國；只有原文直接寫出地名才算情況②。**絕對不可預設為 TWN**（填 TWN 會讓論著被誤判為國內期刊）。
 - nat_tpe: "1"=國內期刊（nat_cod 為 "TWN" 時），"2"=國外期刊（nat_cod 為其他非空值時）。**nat_cod 為空字串時，nat_tpe 也必須填空字串 ""**，不可猜測
+- _nat_evidence: 只要 nat_cod 是依上面情況②填的，就**一定要輸出此欄位**，值為從輸入中逐字複製、寫明出版地的那段文字（例如 "臺北：國立政治大學出版社"）。沒有此欄位、或內容不在輸入中時，程式會把 nat_cod 清空。情況①、③填空字串 ""
 - pertpe_cod: 論文性質："1"=ARTICLE, "2"=REVIEW, "3"=LETTER, "4"=NOTE
 - publ_type: 出版形式："0"=紙本期刊, "1"=電子期刊, "2"=紙本及電子。判斷方式：若輸入 JSON 有 "issn-type" 欄位，檢查其陣列中是否同時含 type="print" 與 type="electronic" → 填 "2"；只含 type="electronic" → 填 "1"；只含 type="print" → 填 "0"；若無 "issn-type" 欄位或陣列為空 → 預設填 "2"
 - url_addr: 文章或期刊的網址。優先順序：①若輸入有 URL 欄位，直接複製該 URL（完整連結，包含路徑，DOI 連結、資料庫永久連結、開放取用頁面均可）；②否則若輸入有 _journal_url，直接複製其值；③以上皆無則填空字串 ""
@@ -1669,15 +1673,20 @@ async function callOpenAI(text) {
     if (parsed.pp       != null) parsed.pp       = normalizePages(parsed.pp);
     if (parsed.page_num != null) parsed.page_num = normalizePages(parsed.page_num);
 
-    // ── 期刊出版國：改由程式確定性決定，AI 的猜測一律丟棄 ──
+    // ── 期刊出版國：程式查得到用程式的值；查不到但原文明寫出版地才用 AI 的值；否則留空 ──
     // 期刊論文（03）才有 nat_cod/nat_tpe 的「期刊出版國」語意；
     // 04/06/12 的 nat_cod 是「舉辦國」，不在此處覆寫。
+    const aiNatEvidence = String(parsed._nat_evidence || '').trim();
+    delete parsed._nat_evidence;
     if (parsed.publ_tpe === '03') {
       const jc = text.match(/^_journal_country:\s*(\S+)/m)?.[1]
               || text.match(/"_journal_country"\s*:\s*"([^"]+)"/)?.[1]
               || '';
-      parsed.nat_cod = jc;
-      parsed.nat_tpe = jc ? (jc === 'TWN' ? '1' : '2') : '';
+      // AI 依原文填的出版國：必須附上原文片段，且片段確實出現在輸入中、地名不矛盾，才採用並標橘色
+      const aiNat = !jc ? acceptExplicitNatCod(parsed.nat_cod, aiNatEvidence, text) : '';
+      parsed.nat_cod = jc || aiNat;
+      parsed.nat_tpe = parsed.nat_cod ? (parsed.nat_cod === 'TWN' ? '1' : '2') : '';
+      if (aiNat) { parsed._nat_cod_src = 'input-text-explicit'; parsed._nat_cod_confirm = true; }
       // 出版國若來自第 ④ 層（出版商名稱推導），標記為需人工確認，
       // 表單上會以橘色虛線呈現，提醒秘書核對，而非當成已確定的值
       const needConfirm = /"_journal_country_confirm"\s*:\s*true/.test(text)
@@ -2668,7 +2677,38 @@ function resolveJournalCountry({ oaSource = null, issns = [], journalName = '', 
   return null;
 }
 
-// 轉成送 AI 的欄位；後處理（processWithAI）只認這三個欄位，AI 填的出版國一律丟棄
+// 中文地名 → ISO 3碼（引用文字常見的出版地寫法）
+const ZH_PLACE_TO_ISO3 = {
+  '臺灣': 'TWN', '台灣': 'TWN', '臺北': 'TWN', '台北': 'TWN', '新北': 'TWN', '桃園': 'TWN', '新竹': 'TWN',
+  '臺中': 'TWN', '台中': 'TWN', '臺南': 'TWN', '台南': 'TWN', '高雄': 'TWN', '嘉義': 'TWN', '花蓮': 'TWN',
+  '香港': 'HKG', '澳門': 'MAC', '北京': 'CHN', '上海': 'CHN', '中國': 'CHN', '大陸': 'CHN',
+  '日本': 'JPN', '東京': 'JPN', '韓國': 'KOR', '首爾': 'KOR', '新加坡': 'SGP',
+  '美國': 'USA', '英國': 'GBR', '德國': 'DEU', '法國': 'FRA', '荷蘭': 'NLD', '瑞士': 'CHE',
+};
+
+// 出版國第 ② 種情況：程式查不到，但輸入文字明寫出版地，AI 依原文填入。
+// 只有在以下條件都成立時才採用（之後一律標橘色請人確認）：
+//   ・AI 給的是有效 ISO 3碼，且附上原文片段 _nat_evidence
+//   ・片段確實出現在輸入文字中（防止 AI 自己編）
+//   ・片段不是出版商名稱（防止「看到 Elsevier 就填荷蘭」這種推測）
+//   ・片段裡認得出的地名，與 AI 填的國碼不矛盾
+function acceptExplicitNatCod(code, evidence, inputText) {
+  code = String(code || '').trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(code) || !Object.values(ISO2_TO_ISO3).includes(code)) return '';
+  const squash = s => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const ev = squash(evidence);
+  if (ev.length < 2 || !squash(inputText).includes(ev)) return '';
+  const named = new Set();
+  for (const [name, iso3] of Object.entries({ ...COUNTRY_NAME_TO_ISO3, ...CITY_TO_ISO3 }))
+    if (new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(ev)) named.add(iso3);
+  for (const [name, iso3] of Object.entries(ZH_PLACE_TO_ISO3)) if (evidence.includes(name)) named.add(iso3);
+  if (named.size) return named.has(code) ? code : '';   // 認得出地名：必須與國碼一致
+  if (publisherCountry(evidence)) return '';             // 認不出地名、只像出版商名稱 → 屬於推測，不採用
+  return code;
+}
+
+// 轉成送 AI 的欄位；後處理（processWithAI）以這三個欄位為準，
+// 沒有這些欄位時，AI 填的出版國只在 acceptExplicitNatCod 通過時採用
 function journalCountryFields(r) {
   if (!r) return {};
   return { _journal_country: r.cc3, _journal_country_src: r.src,
