@@ -1251,7 +1251,7 @@ async function fetchMetadataOnly(doi) {
                || unpaywallData?.best_oa_location?.url
                || `https://doi.org/${cleanDoi}`;
   const [extraAbstract, preJournalUrl, oaSource] = await Promise.all([
-    hasAbstractNow ? Promise.resolve('') : fetchAbstractFromHtml(htmlUrl),
+    hasAbstractNow ? Promise.resolve('') : fetchAbstractWithArxivFallback(htmlUrl, openAlexData),
     fetchJournalUrlFromOpenAlex(work['container-title']?.[0] || ''),
     fetchOpenAlexSourceCountry(work.ISSN || []),   // 期刊 ISSN 登記國（出版國第 ① 層）
   ]);
@@ -1779,7 +1779,12 @@ async function fetchSemanticScholar(identifier) {
   try {
     const url = `https://api.semanticscholar.org/graph/v1/paper/${encodeURIComponent(identifier)}` +
       `?fields=title,authors,year,abstract,journal,externalIds,venue,fieldsOfStudy`;
-    const res = await fetch(url);
+    // 未帶金鑰的請求共用流量上限，尖峰時常回 429；等一下再試一次
+    let res = await fetch(url);
+    if (res.status === 429) {
+      await new Promise(r => setTimeout(r, 1500));
+      res = await fetch(url);
+    }
     if (!res.ok) return null;
     return await res.json();
   } catch { return null; }
@@ -3018,7 +3023,8 @@ async function fetchMetaFromHtml(url, _depth = 0, _returnHtml = false) {
     // 摘要 Level 2b：找 "Abstract / 摘要 / 要旨" 標題後的內文
     if (!abstract) {
       const headingMatch = html.match(
-        /<(?:h[1-6]|strong|b)[^>]*>\s*(?:Abstract|摘要|要旨)\s*<\/(?:h[1-6]|strong|b)>\s*([\s\S]{50,4000}?)(?=<h[1-6][\s>]|<section[\s>]|<\/article|<footer[\s>])/i
+        // 標題內可能夾其他標籤，例如 Springer：<h2 ...><span class="...-number"> </span>Abstract</h2>
+        /<(?:h[1-6]|strong|b)[^>]*>(?:\s|<(?!\/)[^>]*>[^<]*<\/[^>]+>)*\s*(?:Abstract|摘要|要旨)\s*<\/(?:h[1-6]|strong|b)>\s*([\s\S]{50,4000}?)(?=<h[1-6][\s>]|<section[\s>]|<\/article|<footer[\s>])/i
       );
       if (headingMatch) {
         const stripped = headingMatch[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
@@ -3088,6 +3094,17 @@ async function fetchMetaFromHtml(url, _depth = 0, _returnHtml = false) {
 async function fetchAbstractFromHtml(url) {
   const { abstract } = await fetchMetaFromHtml(url);
   return abstract;
+}
+
+// 出版商網頁抓不到摘要時（例如 Springer 的防機器人驗證頁、meta 摘要被截斷），
+// 若 OpenAlex 記錄此作品在 arXiv 有公開版本，改從 arXiv 摘要頁取（citation_abstract 為完整摘要）
+async function fetchAbstractWithArxivFallback(url, openAlex) {
+  const abstract = await fetchAbstractFromHtml(url);
+  if (abstract) return abstract;
+  const arxivId = String(openAlex?.open_access?.oa_url || '')
+    .match(/arxiv\.org\/(?:abs|pdf)\/([^\s?#]+?)(?:\.pdf)?(?:[?#]|$)/i)?.[1];
+  if (!arxivId) return '';
+  return fetchAbstractFromHtml(`https://arxiv.org/abs/${arxivId}`);
 }
 
 // DOI 備援查詢：CSL-JSON 內容協商 → HTML meta tag 解析
