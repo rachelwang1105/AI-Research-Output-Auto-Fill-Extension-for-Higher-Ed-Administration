@@ -620,9 +620,10 @@
     }
 
     /* ── Debug ───────────────────────────────────────────────── */
-    #debugSection { margin: 8px; font-size: 11px; }
-    #debugSection summary { cursor: pointer; color: var(--muted); }
-    #debugOutput {
+    #debugSection, #sourceSection { margin: 8px; font-size: 11px; }
+    #debugSection summary, #sourceSection summary { cursor: pointer; color: var(--muted); }
+    #sourceHint { color: var(--muted); margin: 4px 0; }
+    #debugOutput, #sourceOutput {
       max-height: 300px;
       overflow: auto;
       background: var(--surface);
@@ -839,6 +840,13 @@
     <div id="pendingQueueList"></div>
     <button class="btn-primary" id="btnStartQueue" style="margin-top:10px;">開始處理第一篇</button>
   </div>
+
+  <!-- 書目來源資料（送給 AI 前） -->
+  <details id="sourceSection" style="display:none;">
+    <summary>▶ 書目來源資料（送給 AI 前）</summary>
+    <div id="sourceHint">CrossRef、OpenAlex 等資料庫彙整的書目，以及程式查到的收錄資料庫、出版國。可與表單逐欄對照，確認 AI 依據哪些資料填寫。</div>
+    <pre id="sourceOutput"></pre>
+  </details>
 
   <!-- Debug -->
   <details id="debugSection" style="display:none;">

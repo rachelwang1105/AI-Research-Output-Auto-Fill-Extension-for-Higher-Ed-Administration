@@ -1541,6 +1541,7 @@ btnConfirm.addEventListener('click', async () => {
         showError(response?.error || chrome.runtime.lastError?.message || 'AI 處理失敗');
         return;
       }
+      showSourceData(response.aiInput);
       await dispatchFill(response.data, pendingTabId);
       // [耗時統計：暫時停用] await dispatchFill(response.data, pendingTabId, { ...(response.timing || {}), clickT0 });
     }
@@ -1556,6 +1557,19 @@ btnConfirmCancel.addEventListener('click', async () => {
   await renderPendingQueue();
 });
 
+
+// 書目來源資料：送給 AI 的內容（CrossRef／OpenAlex 等彙整，加上程式查到的收錄資料庫、出版國）
+// 讓使用者對照表單：AI 填的值若不在這份資料裡，就是 AI 自行推論的
+function showSourceData(text) {
+  const out = document.getElementById('sourceOutput');
+  const sec = document.getElementById('sourceSection');
+  if (!out || !sec) return;
+  if (!text) { sec.style.display = 'none'; return; }
+  let shown = text;
+  try { shown = JSON.stringify(JSON.parse(text), null, 2); } catch { /* 純文字，原樣顯示 */ }
+  out.textContent = shown;
+  sec.style.display = '';
+}
 
 // 儲存並廣播填入事件（DOI 模式與純文字模式共用）
 async function dispatchFill(data, tabId, timing = null) {

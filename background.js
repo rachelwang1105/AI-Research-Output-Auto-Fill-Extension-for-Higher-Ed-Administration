@@ -915,7 +915,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           result.authors  = _preAuthors.map(a => ({ sta_chi: a.sta_chi, sta_ut_nam: _preDept, ca_sts: '0' }));
           result.auth_cnt = _preAuthors.length;
         }
-        sendResponse({ success: true, data: result });
+        // aiInput：實際送給 AI 的書目資料（各來源彙整＋程式查證結果），供側欄「書目來源資料」對照
+        sendResponse({ success: true, data: result, aiInput: text });
         // [耗時統計：暫時停用] sendResponse({ success: true, data: result, timing: { model: CONFIG.ai.model, aiMs } });
       } catch (err) {
         sendResponse({ success: false, error: err.message });
