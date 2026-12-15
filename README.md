@@ -142,7 +142,7 @@ Scopus 與 Web of Science 因無公開資料來源，一律留給使用者勾選
 | ISBN | Google Books、Open Library → 國家圖書館（台灣出版書備援） |
 | 網址 | 先從頁面 meta tag、JSON-LD、doi.org 連結或網址辨識 DOI／PMID／arXiv，轉上列對應來源；都沒有時改讀頁面書目標記。華藝、政大博碩士論文、AH 機構典藏另有專用擷取規則 |
 | PDF | 三層遞進：二進制 DOI 掃描 → metadata 擷取 → PDF.js 首兩頁文字擷取（含亂碼偵測） |
-| 純文字 / 引用格式 | AI 解析；另補查台灣期刊清單（TSSCI／THCI）與 OpenAlex 期刊資料，判斷收錄資料庫與出版國 |
+| 純文字 / 引用格式 | AI 解析；另補查台灣期刊清單（TSSCI／THCI）判斷收錄資料庫，並查 OpenAlex 期刊資料判斷出版國 |
 
 ---
 

@@ -904,7 +904,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (_preAuthMatch) { try { _preAuthors = JSON.parse(_preAuthMatch[1]); } catch {} }
         const _preDept  = _preDeptMatch?.[1]?.trim() || '';
         const cleanRaw  = raw.replace(/^_pre_(?:authors_json|dept): .+$/gm, '').trim();
-        // 純文字（非 JSON）來自文字模式貼上 → 先補查 TSSCI/THCI/Scopus 再送 AI
+        // 純文字（非 JSON）來自文字模式貼上 → 先補查 TSSCI/THCI 再送 AI
         const text = cleanRaw.trimStart()[0] !== '{' ? await enrichPublicationText(cleanRaw) : cleanRaw;
         // [耗時統計：暫時停用] 只量 callOpenAI（送出請求到解析完回應），供側欄耗時統計使用
         // const _aiT0  = performance.now();
@@ -1193,9 +1193,8 @@ async function fetchMetadataOnly(doi) {
         if (oaUrl) d['open-access-url'] = oaUrl;
 
         // 期刊收錄資料庫推導
-        const indexedIn = openAlexData?.primary_location?.source?.indexed_in || [];
         const pub       = (cslData.publisher || '').toLowerCase();
-        const knownDbs  = new Set(indexedIn.includes('scopus') ? ['r'] : []);
+        const knownDbs  = new Set();
         if (/\bieee\b/.test(pub))                                    knownDbs.add('k');
         if (/\bacm\b|association for computing machinery/.test(pub)) knownDbs.add('i');
         if (inDblp)                                                  knownDbs.add('j');
@@ -1212,8 +1211,6 @@ async function fetchMetadataOnly(doi) {
           if (tier === 'thci')       knownDbs.add('n');
           if (tier === 'thci_core') { knownDbs.add('n'); knownDbs.add('q'); }
         }
-        // WoS 子資料庫（SCIE/SSCI/AHCI）不從主題領域推導，只標記需人工確認
-        if (indexedIn.includes('web_of_science')) d['_wos'] = true;
         if (knownDbs.size) d['_known_dbs'] = [...knownDbs];
 
         // 期刊出版國（Airiti 常無 ISSN，resolveJournalCountry 會再以期刊全名比對台灣期刊清單）
@@ -1701,7 +1698,6 @@ async function callOpenAI(text) {
     // 一律留給人工勾選，並在備註欄與表單上標示。
     if (parsed.publ_tpe === '03' || 'citelist' in parsed) {
       const known = extractKnownDbs(text);
-      const wos   = /"_wos"\s*:\s*true/.test(text) || /^_wos:\s*true/m.test(text);
       const dropped = (Array.isArray(parsed.citelist) ? parsed.citelist : [])
         .filter(c => !known.includes(String(c)));
       parsed.citelist = known;
@@ -1709,7 +1705,7 @@ async function callOpenAI(text) {
       // 列出程式沒查到、需人工確認的資料庫（EI 目前沒有任何自動來源，永遠需要確認）
       const missing = [];
       if (!known.some(c => ['a', 'b', 'c', 'm'].includes(c)))
-        missing.push(wos ? 'WoS 子資料庫（期刊收錄於 WoS，請擇 SCIE／SSCI／AHCI）' : 'SCI／SCIE／SSCI／AHCI');
+        missing.push('SCI／SCIE／SSCI／AHCI');
       if (!known.includes('r')) missing.push('Scopus');
       if (!known.includes('d')) missing.push('EI');
       // 提示不寫進「其他」備註欄（citetpe_rem 會被送進系統），改由表單上勾選框旁的提示框顯示
@@ -1746,17 +1742,14 @@ async function fetchOpenAlexData(doi) {
 }
 
 
-// ── OpenAlex Sources（期刊 ISSN → indexed_in：Scopus / WoS 等）──
-// 供純文字模式補查收錄資料庫使用；DOI 模式由 fetchOpenAlexData 的 primary_location 覆蓋
+// ── OpenAlex Sources（期刊 ISSN → 登記國、學會）──
+// 供期刊出版國判斷使用（fetchOpenAlexSourceCountry）。
 // 注意：work 物件裡的 primary_location.source 是 OpenAlex 的精簡版物件，**不含 country_code**，
 // 必須另外打 /sources 端點才拿得到期刊的 ISSN 登記國（書目學上的「出版國」）。
+// OpenAlex 不提供 Scopus / WoS 收錄資訊，收錄資料庫不從這裡判斷。
 async function fetchOpenAlexSource(issn) {
   try {
     const res = await fetch(
-      // 注意：`indexed_in` 不是 /sources 的合法 select 欄位（會回 400），
-      // 這是舊版留下的 bug，導致本函式一直回傳 null。OpenAlex 目前也已不在 /sources
-      // 提供 Scopus/WoS 收錄旗標，純文字路徑的 Scopus/WoS 判斷因此無法靠此端點，
-      // 需另尋來源（DOI 路徑用的是 work.primary_location.source.indexed_in，不受影響）。
       `https://api.openalex.org/sources?filter=issn:${encodeURIComponent(issn)}&per-page=1` +
       `&select=country_code,display_name,topics,societies&mailto=nccu-plugin`,
     );
@@ -2095,13 +2088,12 @@ async function getTaiwanJournals() {
   return _taiwanJournals;
 }
 
-// ── 純文字輸入前處理：補查 TSSCI/THCI/Scopus/WoS 並附加 _known_dbs ──
+// ── 純文字輸入前處理：補查 TSSCI/THCI、IEEE/ACM 並附加 _known_dbs 與期刊出版國 ──
 // 在文字模式（使用者貼上 BibTeX / RIS / 純文字引用）送 AI 前呼叫
 async function enrichPublicationText(rawText) {
   // PDF 路徑會先呼叫一次（enrichText），送 AI 前又會再呼叫；已補過就不重查
-  if (/^_(?:known_dbs|wos|journal_country):/m.test(rawText)) return rawText;
+  if (/^_(?:known_dbs|journal_country):/m.test(rawText)) return rawText;
   const knownDbs   = new Set();
-  let   wos        = false;
 
   // ── 1. 從文字萃取 ISSN（支援 XXXX-XXXX 格式）
   const issnMatch = rawText.match(/\b(\d{4}-\d{3}[\dX])\b/i);
@@ -2127,24 +2119,13 @@ async function enrichPublicationText(rawText) {
   if (!knownDbs.has('e') && !knownDbs.has('n') && journalName && _taiwanByName)
     applyTier(_taiwanByName[journalName]);
 
-  // ── 4. OpenAlex Sources：查 Scopus / WoS（只在非台灣期刊，或已確認台灣期刊也查 Scopus）
-  if (issn) {
-    const src = await fetchOpenAlexSource(issn);
-    if (src) {
-      const indexed = src.indexed_in || [];
-      if (indexed.includes('scopus'))         knownDbs.add('r');
-      // WoS 子資料庫不推導，只標記需人工確認
-      if (indexed.includes('web_of_science')) wos = true;
-    }
-  }
-
-  // ── 5. 出版商關鍵字偵測（IEEE / ACM）
+  // ── 4. 出版商關鍵字偵測（IEEE / ACM）
   const pubMatch = rawText.match(/^(?:Publisher|出版商|出版社)[：:]\s*(.+)/mi);
   const pubLower = (pubMatch?.[1] || '').toLowerCase();
   if (/\bieee\b/.test(pubLower))                                     knownDbs.add('k');
   if (/\bacm\b|association for computing machinery/.test(pubLower))  knownDbs.add('i');
 
-  // ── 6. 期刊出版國（與 DOI 路徑相同的判斷；查不到就不給，表單留空由使用者選）
+  // ── 5. 期刊出版國（與 DOI 路徑相同的判斷；查不到就不給，表單留空由使用者選）
   //       文字裡可能有多個 ISSN（印刷版／電子版），全部交給 OpenAlex 依序查
   const allIssns = rawText.match(/\b\d{4}-\d{3}[\dX]\b/gi) || [];
   const country  = await lookupJournalCountry({
@@ -2152,11 +2133,10 @@ async function enrichPublicationText(rawText) {
   });
   const cf = journalCountryFields(country);
 
-  if (knownDbs.size === 0 && !wos && !country) return rawText;  // 無任何附加資訊，原文回傳
+  if (knownDbs.size === 0 && !country) return rawText;  // 無任何附加資訊，原文回傳
 
   const annotation = [
     knownDbs.size ? `\n_known_dbs: [${[...knownDbs].map(d => JSON.stringify(d)).join(', ')}]` : '',
-    wos           ? `\n_wos: true`                                                             : '',
     ...Object.entries(cf).map(([k, v]) => `\n${k}: ${v}`),
   ].join('');
 
@@ -2842,9 +2822,10 @@ function formatCrossrefData(work, doi, openAlex = null, s2 = null, unpaywall = n
   if (oaUrl) d['open-access-url'] = oaUrl;
 
   // ── 期刊收錄資料庫預推導 ─────────────────────────────────
-  const indexedIn  = openAlex?.primary_location?.source?.indexed_in || [];
+  // Scopus / WoS 沒有公開可查的來源（OpenAlex 已不提供 indexed_in 的 scopus / web_of_science），
+  // 一律留給使用者勾選；這裡只產生程式確定查得到的代碼
   const publisher  = (work.publisher || '').toLowerCase();
-  const knownDbs   = new Set(indexedIn.includes('scopus') ? ['r'] : []);
+  const knownDbs   = new Set();
   if (/\bieee\b/.test(publisher))                                    knownDbs.add('k');
   if (/\bacm\b|association for computing machinery/.test(publisher)) knownDbs.add('i');
   if (inDblp)                                                        knownDbs.add('j');
@@ -2856,11 +2837,6 @@ function formatCrossrefData(work, doi, openAlex = null, s2 = null, unpaywall = n
     if (tier === 'thci')       knownDbs.add('n');
     if (tier === 'thci_core') { knownDbs.add('n'); knownDbs.add('q'); }
   }
-
-  // WoS 子資料庫（SCIE/SSCI/AHCI）不從主題領域推導，只標記需人工確認。
-  // 註：OpenAlex 已改用 source.listed_in，不再提供 indexed_in 的 scopus / web_of_science，
-  // 目前這裡與上方 Scopus 判斷實際上都不會觸發；保留以便日後換成可靠來源。
-  if (indexedIn.includes('web_of_science')) d['_wos'] = true;
 
   if (knownDbs.size) d['_known_dbs'] = [...knownDbs];
 
